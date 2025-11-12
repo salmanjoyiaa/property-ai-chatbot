@@ -1,47 +1,38 @@
-// Centralized API call to n8n webhook
-const WEBHOOK_URL = import.meta.env.VITE_N8N_WEBHOOK_URL
-const WEBHOOK_PATH = import.meta.env.VITE_WEBHOOK_PATH || 'webhook'
+// src/utils/api.js
+// Always go through the Netlify Function proxy (same-origin → no CORS).
+// Set BACKEND_CHAT_URL in Netlify env to your real webhook (n8n.cloud or ngrok).
+const CHAT_FN = "/.netlify/functions/chat";
 
 export async function sendToWebhook(message) {
-  // Use environment variable if provided, otherwise use proxy path
-  const url = WEBHOOK_URL || `/api/${WEBHOOK_PATH}`
+  const res = await fetch(CHAT_FN, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    // Adjust payload shape if your n8n expects something else
+    body: JSON.stringify({ message }),
+  });
 
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ message })
-    })
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      
-      // Check if it's a webhook registration error
-      if (res.status === 500 && text.includes('not registered')) {
-        throw new Error('Webhook endpoint not found. Please check your n8n webhook configuration.')
-      }
-      
-      // Check if it's a 404 (webhook doesn't exist)
-      if (res.status === 404) {
-        throw new Error('Webhook endpoint not found. Please verify the webhook URL in your configuration.')
-      }
-      
-      throw new Error(`Webhook error ${res.status}: ${text.substring(0, 100) || res.statusText}`)
+  // Handle non-2xx
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    if (res.status === 404) {
+      throw new Error("Function/chat not found. Check netlify.toml and file path.");
     }
-
-    // Expected JSON: { reply: "..." }
-    const data = await res.json()
-    if (!data || typeof data.reply !== 'string') {
-      throw new Error('Invalid response from webhook. Expected { reply: string }')
+    if (res.status === 502) {
+      // Usually upstream webhook error/timeout
+      throw new Error(text || "Upstream error (webhook timeout or unreachable).");
     }
-    return data.reply
-  } catch (error) {
-    // Provide helpful error messages
-    if (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
-      throw new Error('Unable to connect to the server. Please check your connection and try again.')
-    }
-    throw error
+    throw new Error(text || `HTTP ${res.status}`);
   }
+
+  // Try JSON first; fall back to text
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    const data = await res.json();
+    // If your n8n returns { reply: "..." }, prefer that
+    if (data && typeof data.reply === "string") return data.reply;
+    // Otherwise stringify whatever came back
+    return typeof data === "string" ? data : JSON.stringify(data);
+  }
+
+  return await res.text();
 }
